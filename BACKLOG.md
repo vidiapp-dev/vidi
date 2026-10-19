@@ -26,7 +26,17 @@ Two bugs found in the same run:
  * NewPipeExtractor `dev`: still no SABR. `onFetchPage` fetches only VISIONOS, and `YoutubeStreamExtractor.setPoTokenProvider`'s Javadoc says it "doesn't use any client supporting poTokens until SABR support is added" (that sentence has moved there from `PoTokenProvider.java`).
  * GrayJay (`YoutubeScript.js`, config version 366): UMP/SABR is opt-in (`USE_ABR_VIDEOS = !!_settings.useUMP`), behind a direct-URL client chain. When used, its default `playerConfig.useVideoIdPot = true` mints ONE videoId-bound `potToUse` for `/player` and passes the same value as `initialPot` to the UMP source's first request.
 
-**Experiment, code-complete 2026-10-20, NOT yet run:** `PoTokenBinding.SABR_SINGLE_CONTENT_POT = true`. In SABR mode only, `/player` is signed with a videoId-bound pot. `getSabrInfo` returns it as `playerPoToken`, and `SabrSessionFactory` opens the stream with that exact token: no bootstrap, no upgrade, no watch-page override. DASH keeps `SWAP=false`. `PREF_SABR_CLIENT_KEY` was bumped to v2. Re-run on the same video and device and compare against the 0/12 baseline above.
+**Experiment (run 2026-10-20 00:34, same device and video; result below):** `PoTokenBinding.SABR_SINGLE_CONTENT_POT = true`. In SABR mode only, `/player` is signed with a videoId-bound pot. `getSabrInfo` returns it as `playerPoToken`, and `SabrSessionFactory` opens the stream with that exact token: no bootstrap, no upgrade, no watch-page override. DASH keeps `SWAP=false`. `PREF_SABR_CLIENT_KEY` was bumped to v2. Re-run on the same video and device and compare against the 0/12 baseline above.
+
+**Result: no difference.** Confirmed running: `sabrSingleContentPot=true` and `seeded the /player pot itself as GVS pot, bound to videoId/content (95 bytes) — single-pot mode`. Same failure: grace, ~11 segments, status 3 on response n=5, **3 of 3 sessions**. The rebuild cap worked as intended (`proactive rebuild 1/2`, `2/2`, then `SABR gave up … after 2 proactive rebuilds (last status=3)`).
+
+**Reading:** two opposite binding schemes fail identically, down to the same response number, so the binding is not what the server is deciding on for this device. Candidates, untested:
+ 1. The attestation itself is low-trust: GrapheneOS has no Play Integrity, and our WebView disables the Media Integrity API. That would mean grace-only whatever the binding.
+ 2. Request shape shared by both runs: GrayJay's `fetchCombinedInitialHeaders` adds `cver`, `alr=yes` and `rn` URL params and a shared `sessionZm`, which we may not send.
+
+**Discriminating test:** GrayJay with `useUMP` on, same phone, same video. If it dies the same way, the cause is device or attestation. If it plays, diff our request against theirs.
+
+Single-pot mode stays on: it fails no worse than the two-phase flow, it's GrayJay's default, and it's simpler (one mint per session, no background upgrade).
 
 
 ### ~~P0 — DASH mode: locked-screen autoplay fails ("Couldn't load"), and the app can crash on screen-off~~ — code-complete 2026-10-17; user-reported working on release 0.1.0 (2026-10-19)
