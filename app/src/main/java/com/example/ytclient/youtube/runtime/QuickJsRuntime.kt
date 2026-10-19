@@ -228,7 +228,7 @@ class QuickJsRuntime(
         // reason the swap can't drift out of sync between /player and GVS. Same ordering guarantee
         // as configureRegion below: initialize() has not returned, so no bridge call has run yet.
         qjs.evaluate<Any?>(
-            "globalThis.__yt.configurePoTokenBinding(${PoTokenBinding.SWAP});",
+            "globalThis.__yt.configurePoTokenBinding(${PoTokenBinding.SWAP}, ${PoTokenBinding.SABR_SINGLE_CONTENT_POT});",
         )
         // Same ordering guarantee: pushed before any session can exist. Unlike the binding flag this
         // one only takes effect lazily, when the authed session is built and asks the WebView for the

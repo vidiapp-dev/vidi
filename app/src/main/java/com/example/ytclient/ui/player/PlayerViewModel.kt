@@ -149,6 +149,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var loadedVideoId: String? = null
     private var autoRetries = 0
 
+    // Early (onSabrFatal) rebuilds spent on the current video. Separate from [autoRetries] because
+    // that path never reaches retryAfterPlaybackError: each rebuilt session opens fine and the pump
+    // gives up again before ExoPlayer errors. Uncapped, that was an endless ~7.5 s loop on a real
+    // device (2026-10-20, a965A86aAJ8: 12 grace → status 3 cycles, never status 1). @Volatile: the
+    // pump thread increments it.
+    @Volatile
+    private var proactiveRebuilds = 0
+
     // Retained so a quality switch can rebuild the SABR session for the SAME video without re-fetching
     // getSabrInfo, and so retries preserve the chosen quality.
     private var lastSabrDto: SabrInfoDto? = null
@@ -383,6 +391,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (!skipSabrFetch) discardQueuedNext()
         loadedVideoId = videoId
         autoRetries = 0
+        proactiveRebuilds = 0
         // A DASH prompt raised for the PREVIOUS video must not survive into this one — the dialog
         // would otherwise be offering to switch the transport of a video the viewer already left.
         _dashPrompt.value = null
@@ -648,6 +657,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun retry() {
         val id = loadedVideoId ?: return
         autoRetries = 0
+        proactiveRebuilds = 0
         if (playbackMode.value == PlaybackMode.DASH) {
             loadLegacyPrimary(id, forceFresh = true)
         } else {
@@ -791,9 +801,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun onSabrFatal(holder: SabrSessionHolder) {
         val id = loadedVideoId
         if (id == null || id != holder.videoId || currentSabrHolder() !== holder) return
+        if (proactiveRebuilds >= MAX_PROACTIVE_REBUILDS) {
+            // Every rebuild so far died the same way; another one won't do better. End where
+            // retryAfterPlaybackError's last attempt ends: a status=3 refusal asks about DASH (the
+            // viewer chose SABR, so switching transport is their call), anything else falls back.
+            val status = holder.session.lastResponseProtectionStatus
+            Log.w(
+                "PlayerViewModel",
+                "SABR gave up for $id after $proactiveRebuilds proactive rebuilds (last status=$status) " +
+                    "— no more rebuilds",
+            )
+            if (status == PROTECTION_STATUS_REJECTED) _dashPrompt.value = id else fallBackToLegacyPlayback(id)
+            return
+        }
+        proactiveRebuilds++
         Log.w(
             "PlayerViewModel",
-            "SABR pump gave up for $id — starting a proactive rebuild before the buffer runs dry",
+            "SABR pump gave up for $id — starting proactive rebuild $proactiveRebuilds/$MAX_PROACTIVE_REBUILDS " +
+                "before the buffer runs dry",
         )
         rebuildSabr()
     }
@@ -1607,6 +1632,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val MAX_AUTO_RETRIES = 3
+        const val MAX_PROACTIVE_REBUILDS = 2 // see proactiveRebuilds
         // StreamProtectionStatus the streaming server answers with when it has REFUSED this session's
         // PO token for this content (1 = ok, 2 = grace, 3 = rejected — see
         // org.schabi.newpipe.extractor.services.youtube.sabr.SabrStreamProtectionStatus). The single

@@ -81,6 +81,25 @@ object PoTokenBinding {
      */
     const val SWAP = false
 
+    /**
+     * SABR only (DASH keeps [SWAP]'s binding): GrayJay's default. ONE pot, bound to the videoId, is
+     * minted for the SABR `/player` call and then reused AS the GVS pot that opens the stream — no
+     * visitorData-bound bootstrap, no mid-session upgrade, and the watch-page override is ignored.
+     *
+     * Source, read live 2026-10-20 (plugins.grayjay.app/Youtube/YoutubeScript.js, config version
+     * 366): YTSessionClient init sets `playerConfig.useVideoIdPot = true` unless the opt-in
+     * `detect_session_pot` setting is on; `getContentDetails` then mints
+     * `potToUse = tryGetPOTCustom(videoId, …)`, passes it to `getPlayerData(…, potToUse)` for
+     * /player, and hands the SAME value on as `contextData.initialPot`, which the UMP source sends on
+     * its first request (`pot: this.initialPot ?? getInitialPOTVideo()`).
+     *
+     * Why: it is the one assignment never tried here. [SWAP]=false is `/player`←visitorData +
+     * GVS←videoId; [SWAP]=true (run 19) is the reverse. Neither binds both to the video. And the
+     * shipped two-phase flow (visitorData bootstrap → videoId upgrade) went grace → status 3 on 12/12
+     * sessions on a real Pixel 9 Pro XL, 2026-10-20, a965A86aAJ8 — never status 1.
+     */
+    const val SABR_SINGLE_CONTENT_POT = true
+
     /** What the Innertube `/player` token binds to. */
     fun playerIdentifier(videoId: String, visitorData: String): String =
         if (SWAP) videoId else visitorData
@@ -100,5 +119,9 @@ object PoTokenBinding {
      *  watching closely in the field rather than trusting quietly — [WatchPageExperimentFlags] logs
      *  its resolved value for that reason. */
     fun gvsIdentifier(videoId: String, visitorData: String, swapOverride: Boolean? = null): String =
-        if (swapOverride ?: SWAP) visitorData else videoId
+        when {
+            SABR_SINGLE_CONTENT_POT -> videoId // GrayJay's default ignores the page's hint too
+            swapOverride ?: SWAP -> visitorData
+            else -> videoId
+        }
 }

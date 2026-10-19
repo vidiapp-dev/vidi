@@ -15,6 +15,20 @@ Status key: **P1** worth doing soon · **P2** nice to have · **P3** cosmetic / 
 
 ## Playback & PO token
 
+### P1 — SABR on a real device, 2026-10-20: every session ends at status 3; testing GrayJay's single videoId-bound pot
+**Baseline (real Pixel 9 Pro XL, GrapheneOS, `profile` build, SABR mode, video `a965A86aAJ8`):** every session opened in grace (status 2) on the visitorData-bound bootstrap pot. The videoId-bound upgrade landed ~1 s later, before the first media response. The server then sent ~11 segments (≈0:04 of video) and switched to status 3 (UMP part 58 = `{1=3, 2=10}`) on response n=5. That happened **12 times out of 12, never status 1.** Identity was consistent throughout (`[sabr-pot] identity … MATCH=true`, page identity adopted). The status-3 response arrived *before* the forced re-mint, so the refusal is of the session's opening configuration, not of a later token.
+
+Two bugs found in the same run:
+ * **Endless loop:** `onSabrFatal`'s proactive rebuild never touched `autoRetries`. Every rebuilt session opened, the pump gave up again before ExoPlayer errored, and the cycle repeated every ~7.5 s with no limit and no DASH fallback. Fixed: `MAX_PROACTIVE_REBUILDS = 2` per video, then the status-3 DASH prompt (or a silent fallback for other causes).
+ * **Seek snaps back to 0:00:** each rebuilt session restarts the stream from segment 1. With the loop capped this no longer cycles; the warm seek has nothing to land on in a session that only lives ~7 s.
+
+**Upstream, read live the same day:**
+ * NewPipeExtractor `dev`: still no SABR. `onFetchPage` fetches only VISIONOS, and `YoutubeStreamExtractor.setPoTokenProvider`'s Javadoc says it "doesn't use any client supporting poTokens until SABR support is added" (that sentence has moved there from `PoTokenProvider.java`).
+ * GrayJay (`YoutubeScript.js`, config version 366): UMP/SABR is opt-in (`USE_ABR_VIDEOS = !!_settings.useUMP`), behind a direct-URL client chain. When used, its default `playerConfig.useVideoIdPot = true` mints ONE videoId-bound `potToUse` for `/player` and passes the same value as `initialPot` to the UMP source's first request.
+
+**Experiment, code-complete 2026-10-20, NOT yet run:** `PoTokenBinding.SABR_SINGLE_CONTENT_POT = true`. In SABR mode only, `/player` is signed with a videoId-bound pot. `getSabrInfo` returns it as `playerPoToken`, and `SabrSessionFactory` opens the stream with that exact token: no bootstrap, no upgrade, no watch-page override. DASH keeps `SWAP=false`. `PREF_SABR_CLIENT_KEY` was bumped to v2. Re-run on the same video and device and compare against the 0/12 baseline above.
+
+
 ### ~~P0 — DASH mode: locked-screen autoplay fails ("Couldn't load"), and the app can crash on screen-off~~ — code-complete 2026-10-17; user-reported working on release 0.1.0 (2026-10-19)
 **2026-10-19:** the user reported "all works" after installing the 0.1.0 release (install, cold start,
 locked autoplay, lockscreen info, icon). That is a user report, not a log capture: it wasn't

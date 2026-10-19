@@ -152,6 +152,29 @@ object SabrSessionFactory {
             } else {
                 Log.i(TAG, "reused session-bound WEB pot (${seedPoToken.size} bytes); upgrade still pending")
             }
+        } else if (PoTokenBinding.SABR_SINGLE_CONTENT_POT) {
+            // GrayJay's default (see PoTokenBinding.SABR_SINGLE_CONTENT_POT): open the stream with the
+            // very pot the /player call carried — videoId-bound — and never swap it. Mint a fresh
+            // videoId-bound one only if the runtime didn't hand the /player pot over.
+            needsUpgrade = false
+            holder.markPoTokenUpgraded()
+            val playerPot = dto.playerPoToken?.let {
+                runCatching { Base64.decode(it, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP) }.getOrNull()
+            }?.takeIf { it.isNotEmpty() }
+            val pot = playerPot ?: mintRealPot(
+                webPoProvider, dto.videoId, dto.visitorData, clientVersion, forceReattest = false,
+            )
+            if (pot != null) {
+                session.streamState.setPoToken(pot)
+                Log.i(
+                    TAG,
+                    (if (playerPot != null) "seeded the /player pot itself" else "seeded a fresh pot") +
+                        " as GVS pot, bound to videoId/content (${pot.size} bytes) — single-pot mode",
+                )
+            } else {
+                Log.w(TAG, "videoId-bound pot unavailable; seeding local cold-start token")
+                runCatching { session.streamState.setPoToken(YoutubeSabrProbe.coldStartPoToken(dto.videoId, 0)) }
+            }
         } else {
             val visitorData = dto.visitorData?.takeIf { it.isNotBlank() }
             // Nothing to session-bind to (no visitorData) — content binding is the only option, so
