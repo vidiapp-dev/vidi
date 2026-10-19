@@ -38,6 +38,8 @@ Two bugs found in the same run:
 
 Single-pot mode stays on: it fails no worse than the two-phase flow, it's GrayJay's default, and it's simpler (one mint per session, no background upgrade).
 
+**Grace window measured (same run):** with the loop capped, the last session's cached grace media played to **1:04** (`ExoPlayer error … @64087ms`, `SABR pump fatal for itag=137`). The normal retry path then opened new sessions resuming at 64 s. Each again went grace → status 3, and the warm seek failed: `seek target 64087ms unreachable … snapping back to 0ms`. **So a refused session's grace covers only the first ~64 s of the video, not 64 s from the resume point, and grace can't be chained.** On this device, SABR is limited to the first minute of a video until something earns status 1. DASH stays the default; the open question is still attestation vs request shape (see the discriminating test above).
+
 
 ### ~~P0 — DASH mode: locked-screen autoplay fails ("Couldn't load"), and the app can crash on screen-off~~ — code-complete 2026-10-17; user-reported working on release 0.1.0 (2026-10-19)
 **2026-10-19:** the user reported "all works" after installing the 0.1.0 release (install, cold start,
