@@ -131,9 +131,7 @@ import kotlinx.coroutines.withContext
 
 // internal (was private): PlayerViewModel builds the next video's DASH source ahead of time and
 // must fall back to exactly the user agent this screen would have used — see buildDashSource.
-internal const val PLAYER_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+internal const val PLAYER_UA = com.example.ytclient.core.network.BrowserIdentity.USER_AGENT
 
 /**
  * The PlayerBox mediaKey for a DASH video, from its manifest.

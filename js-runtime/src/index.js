@@ -1249,13 +1249,18 @@ const STREAM_UA = {
 // Windows 10 is chosen to agree with every other identity field youtubei.js puts in the locally
 // generated context (browserName=Chrome, browserVersion=125.0.0.0, osName=Windows, osVersion=10.0,
 // platform=DESKTOP), so the client we claim to be is internally consistent on every axis.
+// MUST equal BrowserIdentity.USER_AGENT on the Kotlin side: since 2026-10-20 the BotGuard WebView
+// (attestation) and the SABR media POSTs present this same string too, instead of Chrome 131 and
+// OkHttp's default respectively. See BrowserIdentity's doc for why.
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 
 // The client that last worked is cached (in-memory + persisted) so we make ONE
 // /player call per video instead of re-probing all candidates each time.
-const PREF_CLIENT_KEY = 'yt_pref_client_v4'; // v4: VISIONOS-first/TV_EMBEDDED-fallback reorder + bare TV dropped (2026-08-22), see CLIENT_PREFERENCE's doc. Bumped so a device with an old cached client (even 'TV_EMBEDDED' or 'TV', now removed) re-sweeps instead of trusting a preference from before VISIONOS existed as an option.
+// v5: the WebView attestation behind WEB/MWEB's GVS pot, and PlayerScreen's fallback media UA, moved
+// to the shared BrowserIdentity (Chrome 125) on 2026-10-20 — a UA change, so a cached pick re-sweeps.
+const PREF_CLIENT_KEY = 'yt_pref_client_v5'; // v4: VISIONOS-first/TV_EMBEDDED-fallback reorder + bare TV dropped (2026-08-22), see CLIENT_PREFERENCE's doc. Bumped so a device with an old cached client (even 'TV_EMBEDDED' or 'TV', now removed) re-sweeps instead of trusting a preference from before VISIONOS existed as an option.
 let preferredClient = null;
 let preferredClientLoaded = false;
 
@@ -1283,7 +1288,9 @@ async function savePreferredClient(c) {
 // v2: SABR's /player pot became videoId-bound and doubles as the GVS pot (PoTokenBinding.
 // SABR_SINGLE_CONTENT_POT, 2026-10-20) — a change in what "using client X for SABR" means, so a cached
 // pick from the old two-pot flow must re-sweep instead of being trusted.
-const PREF_SABR_CLIENT_KEY = 'yt_pref_sabr_client_v2';
+// v3: the attestation and SABR media requests now present the same browser UA as /player
+// (BrowserIdentity, 2026-10-20) — a UA change to what "using client X" means, so re-sweep.
+const PREF_SABR_CLIENT_KEY = 'yt_pref_sabr_client_v3';
 let preferredSabrClient = null;
 let preferredSabrClientLoaded = false;
 
