@@ -886,6 +886,19 @@ a quick way to tell whether a rebuild actually landed.**
 
 ## Privacy
 
+### P3 — Identity reset: confirm on a real device
+
+Added 2026-12-29 (`core/identity/`). CI covers the "is this a block?" rules (`BlockDetectorTest`);
+the reset itself has not been run on a device yet. To check:
+
+- Settings → Reset identity: the `page identity captured: …` log line must show a different value
+  after the reset than before it, and the next video must play.
+- The same reset from the player's dialog must reload the video at its old position.
+- Whether a new identity actually ends a run of 403s or a bot check. NewPipeExtractor treats the bot
+  check as an IP-level block, so it may well not; the second dialog says so.
+- The bot check is recognised by the word "bot"/"robot" in YouTube's localised reason. Languages
+  that use another word fall back to 403 counting only.
+
 ### ~~P2 — SponsorBlock lookups send the plain video ID~~ — FIXED 2026-10-20
 
 **Fixed:** now uses `/api/skipSegments/<first 4 hex chars of sha256(videoId)>`, checked against the live API docs and the live endpoint. The response is `[{videoID, segments}]`, about 90 videos per prefix, and every returned id hashed back to the requested prefix. The client keeps its own `videoID`'s entry. Test video with segments: `nIT_S_l_iIQ` (`music_offtopic`). The README sentence is updated.

@@ -175,6 +175,12 @@ interface YoutubeBridge {
     /** Force the runtime to mint a fresh PO token (discarding the cached one). */
     suspend fun refreshPoToken(): PoTokenInfo
 
+    /**
+     * Drop every Innertube session and PO token tied to the current anonymous visitor. Only half of
+     * an identity reset — call [com.example.ytclient.core.identity.IdentityManager.reset] instead.
+     */
+    suspend fun resetIdentity()
+
     /** Release the JS runtime and any underlying native resources. */
     fun close()
 }

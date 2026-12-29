@@ -108,6 +108,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
+import com.example.ytclient.core.identity.MediaForbidden
 import com.example.ytclient.core.coroutines.runCatchingCancellable
 import com.example.ytclient.core.models.UiState
 import com.example.ytclient.core.settings.PlaybackMode
@@ -242,6 +243,7 @@ fun PlayerScreen(
     val commentsState by viewModel.comments.collectAsState()
     // Non-null while the status=3 "switch to DASH?" prompt should be showing (see the dialog below).
     val dashPromptVideoId by viewModel.dashPrompt.collectAsState()
+    val blockAdvice by viewModel.blockAdvice.collectAsState()
     // The viewer's transport choice. Only used to tell a DELIBERATE DASH open apart from a SABR
     // failure that fell through into the same rendering branch — see VideoPlayer's dashByChoice.
     val playbackMode by viewModel.playbackMode.collectAsState()
@@ -478,8 +480,20 @@ fun PlayerScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.dismissDashPrompt() }) { Text("Cancel") }
+                Row {
+                    TextButton(onClick = { viewModel.resetIdentity() }) { Text("Reset identity") }
+                    TextButton(onClick = { viewModel.dismissDashPrompt() }) { Text("Cancel") }
+                }
             },
+        )
+    }
+
+    // Same placement rules as the prompt above, and never on top of it.
+    blockAdvice?.takeIf { dashPromptVideoId == null && !inPip }?.let { advice ->
+        BlockAdviceDialog(
+            advice = advice,
+            onReset = { viewModel.resetIdentity() },
+            onDismiss = { viewModel.dismissBlockAdvice() },
         )
     }
 
@@ -2459,6 +2473,7 @@ private fun failFast403(): DefaultLoadErrorHandlingPolicy =
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
             val ex = loadErrorInfo.exception
             if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode == 403) {
+                MediaForbidden.record()
                 return C.TIME_UNSET
             }
             return super.getRetryDelayMsFor(loadErrorInfo)
@@ -2477,6 +2492,7 @@ private fun retryThrottle403(maxRetries: Int): DefaultLoadErrorHandlingPolicy =
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
             val ex = loadErrorInfo.exception
             if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode == 403) {
+                MediaForbidden.record()
                 return if (loadErrorInfo.errorCount <= maxRetries) {
                     minOf(loadErrorInfo.errorCount * 500L, 5000L)
                 } else {

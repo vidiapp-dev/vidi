@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +35,7 @@ import com.example.ytclient.core.settings.PlaybackMode
  * headline row rather than a Scaffold/TopAppBar — AppRoot already owns the Scaffold and the bottom
  * navigation bar, so a second Scaffold here would only add a redundant inset layer.
  *
- * Only one setting so far: the streaming transport ([PlaybackMode]). It lives on a settings SCREEN
+ * The one real setting is the streaming transport ([PlaybackMode]). It lives on a settings SCREEN
  * rather than in the in-player gear menu on purpose — the gear menu's items (quality, audio track,
  * captions) all act on the session currently playing, whereas this one decides how the NEXT video is
  * fetched in the first place, and is meaningful with no video open at all.
@@ -42,6 +43,7 @@ import com.example.ytclient.core.settings.PlaybackMode
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val mode by viewModel.playbackMode.collectAsState()
+    val resetting by viewModel.resettingIdentity.collectAsState()
 
     Column(
         modifier = Modifier
@@ -88,6 +90,26 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Text(
+            "Privacy",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(top = 24.dp, bottom = 4.dp),
+        )
+        Text(
+            "Vidi has no account, but YouTube still gives it an anonymous visitor ID. Resetting " +
+                "replaces that ID and its cookies. Your subscriptions, history and playlists are " +
+                "kept, and your IP address stays the same.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            onClick = { viewModel.resetIdentity() },
+            enabled = !resetting,
+            modifier = Modifier.padding(top = 8.dp),
+        ) {
+            Text(if (resetting) "Resetting…" else "Reset identity")
+        }
 
         AboutSection()
     }
