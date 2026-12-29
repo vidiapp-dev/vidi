@@ -80,17 +80,29 @@ object InnertubeParser {
     // Same principle as index.js's isMembersOnly: only strings that live under badge-shaped
     // container keys count, so titles/descriptions can never trip it. Raw JSON uses camelCase key
     // names for the same containers the JS side matches in snake_case.
+    //
+    // `badgeStyle` / `badgeText` are the view-model spellings, and they are the ones that matter
+    // today: a channel's Videos tab (the Subscriptions tab's source, see
+    // YoutubeBridgeImpl.nativeChannelVideos) now serves `lockupViewModel` cards whose ONLY
+    // members-only marker is `metadata.lockupMetadataViewModel.metadata.contentMetadataViewModel.
+    // metadataRows[].badges[].badgeViewModel.badgeStyle = "BADGE_MEMBERS_ONLY"` (with hl=nl there is
+    // no English label at all, just that enum). That string sits 9 levels below the lockup node, so
+    // the walk's depth cap has to clear it too — at the old cap of 8 it was never reached.
+    // Verified 2026-12-29 on UCXuqSBlHAE6Xw-yeJA0Tunw's Videos tab: 8 visible cards were also in the
+    // channel's UUMO (members-only uploads) playlist, and that badge was the only marker on them.
 
     private val BADGE_CONTAINER_KEYS =
         setOf("badges", "thumbnailOverlays", "thumbnailBadges", "overlays", "badge", "ownerBadges")
-    private val BADGE_TEXT_KEYS =
-        setOf("style", "label", "text", "tooltip", "accessibilityLabel", "iconType", "iconName")
+    private val BADGE_TEXT_KEYS = setOf(
+        "style", "badgeStyle", "label", "text", "badgeText", "tooltip", "accessibilityLabel",
+        "iconType", "iconName",
+    )
     private val MEMBERS_ONLY = Regex("MEMBERS_ONLY|members?[\\s-]?only", RegexOption.IGNORE_CASE)
 
     fun isMembersOnly(node: JsonObject): Boolean {
         val found = ArrayList<String>(8)
         fun walk(el: JsonElement, depth: Int, inBadge: Boolean) {
-            if (depth > 8 || found.size >= 60) return
+            if (depth > 14 || found.size >= 60) return
             when (el) {
                 is JsonArray -> el.forEach { walk(it, depth + 1, inBadge) }
                 is JsonObject -> for ((k, v) in el) {

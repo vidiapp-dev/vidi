@@ -114,6 +114,26 @@ class InnertubeParserTest {
     }
 
     @Test
+    fun `videoFromLockup drops members-only cards marked only by badgeViewModel`() {
+        // Exact live shape (2026-12-29, a channel Videos tab with hl=nl): no label text, just the
+        // badgeStyle enum, nested 9 levels below the lockup node.
+        val membersOnly = parse(
+            """{
+              "contentId": "JEbXbOF-LwA",
+              "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+              "metadata": {"lockupMetadataViewModel": {
+                "title": {"content": "Some video"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                  {"badges": [{"badgeViewModel": {"badgeStyle": "BADGE_MEMBERS_ONLY"}}]},
+                  {"metadataParts": [{"text": {"content": "1 dag geleden"}}]}
+                ]}}
+              }}
+            }""",
+        )
+        assertNull(InnertubeParser.videoFromLockup(membersOnly))
+    }
+
+    @Test
     fun `videoFromClassic never emits a non-UC channel id`() {
         val v = InnertubeParser.videoFromClassic(
             parse(
