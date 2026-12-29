@@ -2828,6 +2828,9 @@ const __yt = {
         const reason = ps.reason ? String(ps.reason) : '';
         return reason || ('This video is unavailable (' + status + ')');
       })(),
+      // Raw status next to the (localised) reason: Kotlin needs both to tell a bot check apart from
+      // a private or age-restricted video — see BlockDetector.isBotCheck.
+      playabilityStatus: String((info.playability_status && info.playability_status.status) || ''),
     };
   },
 
@@ -3202,6 +3205,32 @@ const __yt = {
   async poTokenInfo() {
     try { await ensurePoToken(null, false); } catch (_) { /* snapshot will carry it */ }
     return poTokenSnapshot();
+  },
+
+  /**
+   * Forget which anonymous visitor we are. Unlike forceFresh (which re-attests the SAME visitor),
+   * this drops the anon session, and with it the locally invented visitorData.
+   *
+   * Pot identity (CLAUDE.md): mints nothing; discards all three. Pot (1) goes with the cached
+   * authed session, whose `player` is the shared object that carries it; (2) and (3) go with the
+   * token cache. No save/restore: nothing from the old identity may survive.
+   *
+   * The caller must have reset the WebView page first (IdentityManager.reset): the next authed
+   * session adopts that page's visitorData. The feed cursors go too, since each holds the old
+   * session; they only exist when a native Kotlin call fell back to this runtime.
+   * preferredClient / preferredSabrClient stay: they are client choices, not identity.
+   */
+  async resetIdentity() {
+    anonSessionPromise = null;
+    authedSessionPromise = null;
+    authedSessionBindingId = null;
+    homeSession = null;
+    searchSession = null;
+    relatedSession = null;
+    commentsState = null;
+    await invalidatePoToken();
+    console.log('[__yt] resetIdentity: sessions and PO tokens dropped');
+    return { ok: true };
   },
 
   /** Force a fresh mint of the session-level PO token. */

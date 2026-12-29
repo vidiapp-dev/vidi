@@ -8,6 +8,8 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.ytclient.core.identity.IdentityManager
+import com.example.ytclient.core.identity.MediaForbidden
 import com.example.ytclient.core.local.LibraryStore
 import com.example.ytclient.core.perf.Startup
 import com.example.ytclient.core.settings.PlaybackSettings
@@ -45,6 +47,15 @@ class App : Application() {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            // The SABR session reduces a refused media POST to a generic failure; note it here,
+            // while the status code still exists.
+            .addInterceptor { chain ->
+                chain.proceed(chain.request()).also { response ->
+                    if (response.code == 403 && chain.request().url.host.endsWith("googlevideo.com")) {
+                        MediaForbidden.record()
+                    }
+                }
+            }
             .build()
     }
 
@@ -71,6 +82,9 @@ class App : Application() {
     val playbackSettings: PlaybackSettings by lazy { PlaybackSettings(this) }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** The anonymous identity YouTube sees, and resetting it. Shared by the player and Settings. */
+    val identity: IdentityManager by lazy { IdentityManager(appScope, webPoProvider) { youtubeBridge } }
 
     /**
      * Completed once by HomeViewModel's very first feed load (see [com.example.ytclient.ui.home.HomeViewModel]).
@@ -266,7 +280,7 @@ class App : Application() {
         Startup.mark("App.onCreate returned")
     }
 
-    private suspend fun toast(message: String) = withContext(Dispatchers.Main) {
+    suspend fun toast(message: String) = withContext(Dispatchers.Main) {
         Toast.makeText(this@App, message, Toast.LENGTH_LONG).show()
     }
 

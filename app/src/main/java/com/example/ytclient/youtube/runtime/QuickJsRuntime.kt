@@ -90,6 +90,9 @@ class QuickJsRuntime(
     @Volatile private var quickJs: QuickJs? = null
     @Volatile private var initialized = false
 
+    /** Whether the bundle has been loaded yet, i.e. whether this context can hold any state. */
+    val isInitialized: Boolean get() = initialized
+
     /** Load and evaluate the bundled runtime. Idempotent, and safe to call concurrently. */
     suspend fun initialize() = initLock.withLock {
         withContext(jsDispatcher) {

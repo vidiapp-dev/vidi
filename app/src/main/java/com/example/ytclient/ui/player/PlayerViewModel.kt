@@ -9,6 +9,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ytclient.App
 import com.example.ytclient.core.coroutines.runCatchingCancellable
+import com.example.ytclient.core.identity.BlockAdvice
+import com.example.ytclient.core.identity.BlockDetector
+import com.example.ytclient.core.identity.BlockSignal
+import com.example.ytclient.core.identity.MediaForbidden
 import com.example.ytclient.core.models.UiState
 import com.example.ytclient.core.settings.PlaybackMode
 import com.example.ytclient.core.sponsorblock.SponsorBlock
@@ -35,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -137,6 +142,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
      */
     private val _dashPrompt = MutableStateFlow<String?>(null)
     val dashPrompt: StateFlow<String?> = _dashPrompt
+
+    /**
+     * Non-null while the "YouTube may be blocking Vidi" dialog should be showing. Raised by
+     * [noteBlockSignal]; [BlockDetector] decides when, and keeps it from nagging. Not cleared on a
+     * video change, unlike [dashPrompt]: a block concerns every video, not the one it showed up on.
+     */
+    private val _blockAdvice = MutableStateFlow<BlockAdvice?>(null)
+    val blockAdvice: StateFlow<BlockAdvice?> = _blockAdvice
 
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -666,6 +679,61 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         fetch(id)
     }
 
+    private fun noteBlockSignal(videoId: String, signal: BlockSignal) {
+        // Failures during a reset are the old identity's last gasps.
+        if (app.identity.resetting.value) return
+        val advice = app.identity.detector.onSignal(signal)
+        Log.w("PlayerViewModel", "possible block: $signal on $videoId (advice=$advice)")
+        if (advice != null) _blockAdvice.value = advice
+    }
+
+    /** A playback failure just happened; if a 403 from the media servers led up to it, count it. */
+    private fun noteIfForbidden(videoId: String) {
+        if (MediaForbidden.consumeRecent(FORBIDDEN_LOOKBACK_MS)) {
+            noteBlockSignal(videoId, BlockSignal.MEDIA_FORBIDDEN)
+        }
+    }
+
+    fun dismissBlockAdvice() {
+        _blockAdvice.value = null
+    }
+
+    /** Become a new anonymous visitor, then reload the current video at its current position. */
+    fun resetIdentity() {
+        _blockAdvice.value = null
+        _dashPrompt.value = null
+        if (app.identity.resetting.value) return
+        // On main, as discardQueuedNext requires. Loading swaps the failed player for the spinner;
+        // the position survives because PlayerScreen holds it per video, not per player.
+        discardQueuedNext()
+        publishSabr(UiState.Loading)
+        viewModelScope.launch {
+            app.toast(app.identity.resetForViewer())
+            // Whichever video is current by now, and also after a failed reset: it still needs
+            // something other than the spinner.
+            retry()
+        }
+    }
+
+    init {
+        viewModelScope.launch { app.identity.generation.drop(1).collect { dropPrefetched() } }
+    }
+
+    /**
+     * Forget whatever was fetched ahead for the next video: it was issued to the previous visitor.
+     * The current video's own streams are left alone, so after a reset from Settings it keeps
+     * playing. Main thread only (see [discardQueuedNext]).
+     */
+    private fun dropPrefetched() {
+        prefetchJob?.cancel()
+        legacyPrefetchJob?.cancel()
+        discardQueuedNext()
+        prefetchedSabr = null
+        prefetchedLegacy = null
+        prefetchedHolder?.second?.release()
+        prefetchedHolder = null
+    }
+
     /**
      * Called by the player on a playback error. Re-fetches and lets the player
      * rebuild, up to a cap. Tiered: the first retry just gets fresh URLs from
@@ -688,6 +756,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun retryAfterPlaybackError(positionMs: Long = 0L): Boolean {
         val id = loadedVideoId ?: return false
+        noteIfForbidden(id)
         if (autoRetries >= MAX_AUTO_RETRIES) return false
         autoRetries++
         // The recovery hand-off below replaces the player's whole playlist — a queued-up next item
@@ -801,6 +870,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun onSabrFatal(holder: SabrSessionHolder) {
         val id = loadedVideoId
         if (id == null || id != holder.videoId || currentSabrHolder() !== holder) return
+        noteIfForbidden(id)
         if (proactiveRebuilds >= MAX_PROACTIVE_REBUILDS) {
             // Every rebuild so far died the same way; another one won't do better. End where
             // retryAfterPlaybackError's last attempt ends: a status=3 refusal asks about DASH (the
@@ -1626,13 +1696,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             // Guard against a slow retry (real elapsed time via the delay above) landing after the user
             // has since moved on to a different video.
             val finalResult = checkNotNull(result) { "fetch() loop must not exit with a null result" }
-            if (loadedVideoId == videoId) _info.value = finalResult
+            if (loadedVideoId == videoId) {
+                _info.value = finalResult
+                val vi = (finalResult as? UiState.Success)?.data
+                if (vi != null && BlockDetector.isBotCheck(vi.playabilityStatus, vi.playabilityReason)) {
+                    noteBlockSignal(videoId, BlockSignal.BOT_CHECK)
+                }
+            }
         }
     }
 
     private companion object {
         const val MAX_AUTO_RETRIES = 3
         const val MAX_PROACTIVE_REBUILDS = 2 // see proactiveRebuilds
+        // How far back a 403 may lie and still explain a playback failure. Has to outlast the
+        // player's 25 s stall watchdog, which is what reports a 403 that DASH keeps retrying.
+        const val FORBIDDEN_LOOKBACK_MS = 40_000L
         // StreamProtectionStatus the streaming server answers with when it has REFUSED this session's
         // PO token for this content (1 = ok, 2 = grace, 3 = rejected — see
         // org.schabi.newpipe.extractor.services.youtube.sabr.SabrStreamProtectionStatus). The single

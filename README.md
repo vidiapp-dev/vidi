@@ -16,6 +16,8 @@ the device from what you watch.
 - **Autoplay** of the next video, also with the screen locked
 - Quality picker, captions, audio-track selection for multi-language videos, and a sleep timer
 - Comments
+- **Reset identity** in Settings gives YouTube a new anonymous visitor to see. The player suggests it
+  when YouTube seems to be blocking you. It doesn't change your IP address.
 - [SponsorBlock](https://sponsor.ajay.app/) skipping of sponsor segments. It's on by default and
   can be turned off in the player. Lookups are private: Vidi sends only the first 4 characters of a
   hash of the video ID, and SponsorBlock answers for the ~100 videos that share it, so its server

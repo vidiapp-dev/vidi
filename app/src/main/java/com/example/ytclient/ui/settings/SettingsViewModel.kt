@@ -2,9 +2,11 @@ package com.example.ytclient.ui.settings
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.example.ytclient.App
 import com.example.ytclient.core.settings.PlaybackMode
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Settings tab. Intentionally thin: every setting it exposes is already owned, persisted and made
@@ -30,5 +32,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     /** Persist the viewer's transport choice. Takes effect on the NEXT video load, not mid-video. */
     fun setPlaybackMode(mode: PlaybackMode) {
         playbackSettings.setMode(mode)
+    }
+
+    val resettingIdentity: StateFlow<Boolean> = app.identity.resetting
+
+    /** Become a new anonymous visitor. A video that is already playing is left alone. */
+    fun resetIdentity() {
+        viewModelScope.launch {
+            app.toast(app.identity.resetForViewer())
+        }
     }
 }

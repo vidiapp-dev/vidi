@@ -9,6 +9,7 @@ import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.CookieManager
+import android.webkit.WebStorage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -360,6 +361,43 @@ class WebPoTokenProvider(private val context: Context) {
             }
             else -> result
         }
+    }
+
+    /**
+     * Become a new visitor: clear everything youtube.com stored in the WebView, then load the page
+     * again so it is issued a fresh visitorData. Returns false if the old state is gone but the new
+     * page could not be loaded (offline); the next mint tries again.
+     *
+     * [resetInternal] alone is not enough: cookies live in the process-wide, persistent
+     * [CookieManager], so a rebuilt WebView would come back as the same visitor. The hidden page is
+     * this app's only WebView, so clearing globally affects nothing else.
+     *
+     * The page is reloaded here, under the same lock, rather than by the next mint: the JS runtime
+     * waits for the page's identity BEFORE it mints (resolveSessionVisitorData in index.js), and
+     * with no page loading that wait would run into its 20 s timeout.
+     */
+    suspend fun resetIdentity(): Boolean = mintMutex.withLock {
+        withContext(Dispatchers.Main) {
+            try { webView?.clearCache(true) } catch (_: Throwable) {}
+            resetInternal("identity reset")
+            clearCookies()
+            WebStorage.getInstance().deleteAllData()
+        }
+        try {
+            ensureInitialized()
+            true
+        } catch (e: PoTokenException) {
+            Log.w(tag, "identity reset: old identity cleared, new page not ready (${e.message})")
+            false
+        }
+    }
+
+    /** Main thread only. Throws rather than reporting a reset that left the old visitor in place. */
+    private suspend fun clearCookies() {
+        val done = CompletableDeferred<Unit>()
+        CookieManager.getInstance().removeAllCookies { done.complete(Unit) }
+        awaitBounded(done, CLEAR_COOKIES_TIMEOUT_MS, "clearing cookies")
+        CookieManager.getInstance().flush()
     }
 
     /** Drop the WebView and integrity token. Next call re-inits from scratch. */
@@ -995,6 +1033,7 @@ class WebPoTokenProvider(private val context: Context) {
         private const val INIT_TIMEOUT_MS = 30_000L
         // The decipher script runs locally in V8 and normally answers in milliseconds.
         private const val EVAL_TIMEOUT_MS = 15_000L
+        private const val CLEAR_COOKIES_TIMEOUT_MS = 5_000L
 
         /** Token is for the Innertube `/player` call (`serviceIntegrityDimensions.poToken`). */
         const val PURPOSE_PLAYER = "player"

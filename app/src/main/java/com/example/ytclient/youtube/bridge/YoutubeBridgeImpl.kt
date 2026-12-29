@@ -670,6 +670,14 @@ class YoutubeBridgeImpl(
         return json.decodeFromString(PoTokenInfo.serializer(), raw)
     }
 
+    override suspend fun resetIdentity() {
+        // Each context has its own sessions and in-memory token cache, so both must be told. The
+        // browse one usually never started; don't pay for its bundle just to clear nothing. The
+        // native `innertube` client sends no visitorData, so it has no identity to drop.
+        playback().callAsync("resetIdentity")
+        if (browseRuntime.isInitialized) browseRuntime.callAsync("resetIdentity")
+    }
+
     override fun close() {
         playbackRuntime.close()
         browseRuntime.close()
