@@ -4,7 +4,11 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 public enum YoutubeSabrClientProfile {
-    WEB("WEB", "1", "2.20250122.04.00", null, null, false, null),
+    // LOCAL CHANGE: was a null user agent, so the WEB profile's media POSTs went out as OkHttp's
+    // default "okhttp/4.x" while claiming a youtube.com Origin/Referer. Now the app-wide browser
+    // identity, the same string the BotGuard attestation and /player use (see BrowserIdentity).
+    WEB("WEB", "1", "2.20250122.04.00", null, null, false,
+            com.example.ytclient.core.network.BrowserIdentity.USER_AGENT),
     MWEB("MWEB", "2", "2.20250122.04.00", null, null, true,
             "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 "
                     + "(KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)"),

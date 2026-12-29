@@ -1,0 +1,53 @@
+# Compiles the app and runs the JVM unit tests on every pull request, and on main after a merge.
+#
+# Same toolchain as release.yml, minus everything to do with signing and publishing: this uses
+# `pull_request` (never `pull_request_target`) with a read-only token and no secrets, so a PR from a
+# fork can run it safely.
+
+name: PR check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21" # keep in step with release.yml
+
+      # The Gradle build runs `npm install` + esbuild itself (app/build.gradle.kts).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22" # keep in step with release.yml
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Run unit tests and build the debug APK
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7

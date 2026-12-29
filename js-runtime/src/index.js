@@ -119,6 +119,10 @@ let authedSessionPromise = null;
 let authedSessionBindingId = null;
 // Mirror of PoTokenBinding.SWAP, pushed in by configurePoTokenBinding(). See that method.
 let swapPoTokenBindings = false;
+// Mirror of PoTokenBinding.SABR_SINGLE_CONTENT_POT (GrayJay's default, SABR only): getSabrInfo's
+// /player pot is bound to the videoId and handed back to Kotlin to open the stream with. DASH paths
+// keep the SWAP binding. See configurePoTokenBinding.
+let sabrSingleContentPot = false;
 // Mirror of SabrSessionIdentity.USE_PAGE_IDENTITY, pushed in by configureSessionIdentity().
 let usePageIdentity = false;
 
@@ -438,7 +442,7 @@ async function ensurePoToken(identifier, forceRefresh = false, purpose = 'player
  * it from any call site that is about to ask for a specific video; call sites with no video in hand
  * (warmup, diagnostics) fall back to the visitorData binding, and the next per-video call rebuilds.
  */
-async function createAuthedSession(forceRefresh = false, videoId = null) {
+async function createAuthedSession(forceRefresh = false, videoId = null, forSabr = false) {
   // THE IDENTITY DECISION (resolveSessionVisitorData creates/awaits the anon session for us).
   // Default: the anon session's locally-invented visitorData, which is what
   // has always produced `MATCH=false` in the mint log — we attest as the page's visitor and stream
@@ -461,7 +465,14 @@ async function createAuthedSession(forceRefresh = false, videoId = null) {
   // NOTE: clientVersion is deliberately NOT taken from the page. Mixing the page's clientVersion
   // with our bundled one is regression (1) from the 2026-08-02 /sw.js_data attempt: the /player call
   // and the token meant to authorise its stream ended up on two different client versions.
-  const bindingId = bindingIdFor('player', swapPoTokenBindings, videoId, visitorData);
+  // POT IDENTITY (CLAUDE.md): this is pot (1), the authed session's /player pot. The session — and
+  // its player.po_token — is shared and cached across calls; a binding change rebuilds it (below).
+  // Under sabrSingleContentPot a SABR call binds it to the videoId instead of SWAP's choice, so
+  // switching between a SABR call and a DASH/metadata call for the same video rebuilds the session
+  // (cheap: player cache, no base.js fetch). Calls are serialised by QuickJsRuntime's callLock.
+  const bindingId = (forSabr && sabrSingleContentPot && videoId)
+    ? videoId
+    : bindingIdFor('player', swapPoTokenBindings, videoId, visitorData);
 
   if (forceRefresh) {
     authedSessionPromise = null;
@@ -481,6 +492,9 @@ async function createAuthedSession(forceRefresh = false, videoId = null) {
   authedSessionPromise = (async () => {
     const { poToken } = await ensurePoToken(bindingId, false, 'player');
     console.log('[__yt] Creating authed Innertube session with PO token…');
+    // Kept WITH the session it signed (not in a module variable another call could overwrite), so
+    // getSabrInfo can hand this exact token to Kotlin as the GVS pot — see sabrSingleContentPot.
+    const playerPot = { bindingId, poToken };
     // normaliseVisitorData again on the result: we pass the already-decoded value in below, but
     // this session is the one that issues /player, so guarantee the invariant rather than assume it.
     return Innertube.create({
@@ -515,6 +529,7 @@ async function createAuthedSession(forceRefresh = false, videoId = null) {
       retrieve_innertube_config: false,
     }).then((authed) => {
       normaliseVisitorData(authed);
+      authed.__vidiPlayerPot = playerPot;
       return authed;
     });
   })().catch((err) => {
@@ -1234,13 +1249,18 @@ const STREAM_UA = {
 // Windows 10 is chosen to agree with every other identity field youtubei.js puts in the locally
 // generated context (browserName=Chrome, browserVersion=125.0.0.0, osName=Windows, osVersion=10.0,
 // platform=DESKTOP), so the client we claim to be is internally consistent on every axis.
+// MUST equal BrowserIdentity.USER_AGENT on the Kotlin side: since 2026-10-20 the BotGuard WebView
+// (attestation) and the SABR media POSTs present this same string too, instead of Chrome 131 and
+// OkHttp's default respectively. See BrowserIdentity's doc for why.
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 
 // The client that last worked is cached (in-memory + persisted) so we make ONE
 // /player call per video instead of re-probing all candidates each time.
-const PREF_CLIENT_KEY = 'yt_pref_client_v4'; // v4: VISIONOS-first/TV_EMBEDDED-fallback reorder + bare TV dropped (2026-08-22), see CLIENT_PREFERENCE's doc. Bumped so a device with an old cached client (even 'TV_EMBEDDED' or 'TV', now removed) re-sweeps instead of trusting a preference from before VISIONOS existed as an option.
+// v5: the WebView attestation behind WEB/MWEB's GVS pot, and PlayerScreen's fallback media UA, moved
+// to the shared BrowserIdentity (Chrome 125) on 2026-10-20 — a UA change, so a cached pick re-sweeps.
+const PREF_CLIENT_KEY = 'yt_pref_client_v5'; // v4: VISIONOS-first/TV_EMBEDDED-fallback reorder + bare TV dropped (2026-08-22), see CLIENT_PREFERENCE's doc. Bumped so a device with an old cached client (even 'TV_EMBEDDED' or 'TV', now removed) re-sweeps instead of trusting a preference from before VISIONOS existed as an option.
 let preferredClient = null;
 let preferredClientLoaded = false;
 
@@ -1265,7 +1285,12 @@ async function savePreferredClient(c) {
 // SEPARATE preference (a client can return direct URLs but not a serverAbrStreamingUrl+ustreamer
 // pair, or vice versa) that used to be re-probed from scratch (up to 6 sequential /player calls)
 // on EVERY video open. Caching the winner turns that into one call in the common case.
-const PREF_SABR_CLIENT_KEY = 'yt_pref_sabr_client_v1';
+// v2: SABR's /player pot became videoId-bound and doubles as the GVS pot (PoTokenBinding.
+// SABR_SINGLE_CONTENT_POT, 2026-10-20) — a change in what "using client X for SABR" means, so a cached
+// pick from the old two-pot flow must re-sweep instead of being trusted.
+// v3: the attestation and SABR media requests now present the same browser UA as /player
+// (BrowserIdentity, 2026-10-20) — a UA change to what "using client X" means, so re-sweep.
+const PREF_SABR_CLIENT_KEY = 'yt_pref_sabr_client_v3';
 let preferredSabrClient = null;
 let preferredSabrClientLoaded = false;
 
@@ -2313,12 +2338,15 @@ const __yt = {
    * When true the /player pot is per-video, so the authed session can no longer be shared across
    * videos — createAuthedSession rebuilds it whenever the binding id changes.
    */
-  configurePoTokenBinding(swap) {
+  configurePoTokenBinding(swap, singleContentPotForSabr) {
     swapPoTokenBindings = !!swap;
+    sabrSingleContentPot = !!singleContentPotForSabr;
     console.log('[__yt] configurePoTokenBinding → swap=' + swapPoTokenBindings
       + (swapPoTokenBindings
         ? ' (/player←videoId, gvs←visitorData)'
-        : ' (/player←visitorData, gvs←videoId)'));
+        : ' (/player←visitorData, gvs←videoId)')
+      + ', sabrSingleContentPot=' + sabrSingleContentPot
+      + (sabrSingleContentPot ? ' (SABR: one videoId-bound pot for /player AND gvs)' : ''));
   },
 
   /**
@@ -2800,6 +2828,9 @@ const __yt = {
         const reason = ps.reason ? String(ps.reason) : '';
         return reason || ('This video is unavailable (' + status + ')');
       })(),
+      // Raw status next to the (localised) reason: Kotlin needs both to tell a bot check apart from
+      // a private or age-restricted video — see BlockDetector.isBotCheck.
+      playabilityStatus: String((info.playability_status && info.playability_status.status) || ''),
     };
   },
 
@@ -2958,11 +2989,14 @@ const __yt = {
       authedSessionPromise = null;
       await invalidatePoToken().catch(() => {});
     }
-    const it = await createAuthedSession(false, videoId);
+    const it = await createAuthedSession(false, videoId, true);
     const player = it.session && it.session.player;
     const ctxClient = (it.session && it.session.context && it.session.context.client) || {};
     const visitorData = ctxClient.visitorData || null;
     console.log(`[__yt] getSabrInfo("${videoId}")`);
+    // The pot that signed THIS session's /player call, if it is the videoId-bound single pot.
+    const sabrPlayerPot = (sabrSingleContentPot && it.__vidiPlayerPot
+      && it.__vidiPlayerPot.bindingId === videoId) ? it.__vidiPlayerPot.poToken : null;
 
     let chosen = null;
     let info = null;
@@ -3057,6 +3091,7 @@ const __yt = {
       durationSec: basic.duration != null ? Number(basic.duration) : null,
       title: String(basic.title || ''),
       isLive: !!basic.is_live,
+      playerPoToken: sabrPlayerPot,
     };
   },
 
@@ -3170,6 +3205,32 @@ const __yt = {
   async poTokenInfo() {
     try { await ensurePoToken(null, false); } catch (_) { /* snapshot will carry it */ }
     return poTokenSnapshot();
+  },
+
+  /**
+   * Forget which anonymous visitor we are. Unlike forceFresh (which re-attests the SAME visitor),
+   * this drops the anon session, and with it the locally invented visitorData.
+   *
+   * Pot identity (CLAUDE.md): mints nothing; discards all three. Pot (1) goes with the cached
+   * authed session, whose `player` is the shared object that carries it; (2) and (3) go with the
+   * token cache. No save/restore: nothing from the old identity may survive.
+   *
+   * The caller must have reset the WebView page first (IdentityManager.reset): the next authed
+   * session adopts that page's visitorData. The feed cursors go too, since each holds the old
+   * session; they only exist when a native Kotlin call fell back to this runtime.
+   * preferredClient / preferredSabrClient stay: they are client choices, not identity.
+   */
+  async resetIdentity() {
+    anonSessionPromise = null;
+    authedSessionPromise = null;
+    authedSessionBindingId = null;
+    homeSession = null;
+    searchSession = null;
+    relatedSession = null;
+    commentsState = null;
+    await invalidatePoToken();
+    console.log('[__yt] resetIdentity: sessions and PO tokens dropped');
+    return { ok: true };
   },
 
   /** Force a fresh mint of the session-level PO token. */

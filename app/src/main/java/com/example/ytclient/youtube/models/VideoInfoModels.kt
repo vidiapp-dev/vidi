@@ -119,6 +119,8 @@ data class VideoInfo(
      * Empty/null when playable.
      */
     val playabilityReason: String? = null,
+    /** YouTube's raw `playabilityStatus.status` (OK, LOGIN_REQUIRED, …); empty/null if unknown. */
+    val playabilityStatus: String? = null,
     /** Scrub-preview sprite sheet spec for the seek bar, or null if this video has none. */
     val storyboard: StoryboardInfo? = null,
     /**

@@ -61,9 +61,7 @@ object WatchPageExperimentFlags {
 
     // A regular signed-out desktop Chrome UA. This is a plain content fetch (not a stream request),
     // so it does not need to match any entry in js-runtime's STREAM_UA map.
-    private const val DESKTOP_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/126.0.0.0 Safari/537.36"
+    private const val DESKTOP_UA = com.example.ytclient.core.network.BrowserIdentity.USER_AGENT
 
     private val FLAG_REGEX = Regex(""""serializedExperimentFlags"\s*:\s*"((?:[^"\\]|\\.)*)"""")
 

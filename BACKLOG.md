@@ -15,6 +15,32 @@ Status key: **P1** worth doing soon · **P2** nice to have · **P3** cosmetic / 
 
 ## Playback & PO token
 
+### P1 — SABR on a real device, 2026-10-20: every session ends at status 3; testing GrayJay's single videoId-bound pot
+**Baseline (real Pixel 9 Pro XL, GrapheneOS, `profile` build, SABR mode, video `a965A86aAJ8`):** every session opened in grace (status 2) on the visitorData-bound bootstrap pot. The videoId-bound upgrade landed ~1 s later, before the first media response. The server then sent ~11 segments and switched to status 3 (UMP part 58 = `{1=3, 2=10}`) on response n=5. That happened **12 times out of 12, never status 1.** Identity was consistent throughout (`[sabr-pot] identity … MATCH=true`, page identity adopted). The status-3 response arrived *before* the forced re-mint, so the refusal is of the session's opening configuration, not of a later token.
+
+Two bugs found in the same run:
+ * **Endless loop:** `onSabrFatal`'s proactive rebuild never touched `autoRetries`. Every rebuilt session opened, the pump gave up again before ExoPlayer errored, and the cycle repeated every ~7.5 s with no limit and no DASH fallback. Fixed: `MAX_PROACTIVE_REBUILDS = 2` per video, then the status-3 DASH prompt (or a silent fallback for other causes).
+ * **Playback stuck at 0:04, seek snaps back to 0:00:** each rebuilt session restarted the player from segment 1 every ~7.5 s. The grace burst itself is much longer: with the loop capped (run 2, below), the last session's cached grace media kept playing well past the 40 s mark, consistent with the "~60 s of grace" noted in SabrSessionFactory. So the user-visible 0:04 was the loop, not the grace window.
+
+**Upstream, read live the same day:**
+ * NewPipeExtractor `dev`: still no SABR. `onFetchPage` fetches only VISIONOS, and `YoutubeStreamExtractor.setPoTokenProvider`'s Javadoc says it "doesn't use any client supporting poTokens until SABR support is added" (that sentence has moved there from `PoTokenProvider.java`).
+ * GrayJay (`YoutubeScript.js`, config version 366): UMP/SABR is opt-in (`USE_ABR_VIDEOS = !!_settings.useUMP`), behind a direct-URL client chain. When used, its default `playerConfig.useVideoIdPot = true` mints ONE videoId-bound `potToUse` for `/player` and passes the same value as `initialPot` to the UMP source's first request.
+
+**Experiment (run 2026-10-20 00:34, same device and video; result below):** `PoTokenBinding.SABR_SINGLE_CONTENT_POT = true`. In SABR mode only, `/player` is signed with a videoId-bound pot. `getSabrInfo` returns it as `playerPoToken`, and `SabrSessionFactory` opens the stream with that exact token: no bootstrap, no upgrade, no watch-page override. DASH keeps `SWAP=false`. `PREF_SABR_CLIENT_KEY` was bumped to v2. Re-run on the same video and device and compare against the 0/12 baseline above.
+
+**Result: no difference.** Confirmed running: `sabrSingleContentPot=true` and `seeded the /player pot itself as GVS pot, bound to videoId/content (95 bytes) — single-pot mode`. Same failure: grace, ~11 segments, status 3 on response n=5, **3 of 3 sessions**. The rebuild cap worked as intended (`proactive rebuild 1/2`, `2/2`, then `SABR gave up … after 2 proactive rebuilds (last status=3)`).
+
+**Reading:** two opposite binding schemes fail identically, down to the same response number, so the binding is not what the server is deciding on for this device. Candidates, untested:
+ 1. The attestation itself is low-trust: GrapheneOS has no Play Integrity, and our WebView disables the Media Integrity API. That would mean grace-only whatever the binding.
+ 2. Request shape shared by both runs: GrayJay's `fetchCombinedInitialHeaders` adds `cver`, `alr=yes` and `rn` URL params and a shared `sessionZm`, which we may not send.
+
+**Discriminating test:** GrayJay with `useUMP` on, same phone, same video. If it dies the same way, the cause is device or attestation. If it plays, diff our request against theirs.
+
+Single-pot mode stays on: it fails no worse than the two-phase flow, it's GrayJay's default, and it's simpler (one mint per session, no background upgrade).
+
+**Grace window measured (same run):** with the loop capped, the last session's cached grace media played to **1:04** (`ExoPlayer error … @64087ms`, `SABR pump fatal for itag=137`). The normal retry path then opened new sessions resuming at 64 s. Each again went grace → status 3, and the warm seek failed: `seek target 64087ms unreachable … snapping back to 0ms`. **So a refused session's grace covers only the first ~64 s of the video, not 64 s from the resume point, and grace can't be chained.** On this device, SABR is limited to the first minute of a video until something earns status 1. DASH stays the default; the open question is still attestation vs request shape (see the discriminating test above).
+
+
 ### ~~P0 — DASH mode: locked-screen autoplay fails ("Couldn't load"), and the app can crash on screen-off~~ — code-complete 2026-10-17; user-reported working on release 0.1.0 (2026-10-19)
 **2026-10-19:** the user reported "all works" after installing the 0.1.0 release (install, cold start,
 locked autoplay, lockscreen info, icon). That is a user report, not a log capture: it wasn't
@@ -860,7 +886,24 @@ a quick way to tell whether a rebuild actually landed.**
 
 ## Privacy
 
-### P2 — SponsorBlock lookups send the plain video ID
+### P3 — Identity reset: confirm on a real device
+
+Added 2026-12-29 (`core/identity/`). CI covers the "is this a block?" rules (`BlockDetectorTest`);
+the reset itself has not been run on a device yet. To check:
+
+- Settings → Reset identity: the `page identity captured: …` log line must show a different value
+  after the reset than before it, and the next video must play.
+- The same reset from the player's dialog must reload the video at its old position.
+- Whether a new identity actually ends a run of 403s or a bot check. NewPipeExtractor treats the bot
+  check as an IP-level block, so it may well not; the second dialog says so.
+- The bot check is recognised by the word "bot"/"robot" in YouTube's localised reason. Languages
+  that use another word fall back to 403 counting only.
+
+### ~~P2 — SponsorBlock lookups send the plain video ID~~ — FIXED 2026-10-20
+
+**Fixed:** now uses `/api/skipSegments/<first 4 hex chars of sha256(videoId)>`, checked against the live API docs and the live endpoint. The response is `[{videoID, segments}]`, about 90 videos per prefix, and every returned id hashed back to the requested prefix. The client keeps its own `videoID`'s entry. Test video with segments: `nIT_S_l_iIQ` (`music_offtopic`). The README sentence is updated.
+
+Original report:
 `core/sponsorblock/SponsorBlock.kt` calls `/api/skipSegments?videoID=<id>`, and SponsorBlock is on by
 default (`PlayerViewModel`'s `PREF_SPONSOR` defaults to `true`), so the SponsorBlock server sees
 every video a user opens. That is disclosed in the README's Features section. SponsorBlock's API also has a

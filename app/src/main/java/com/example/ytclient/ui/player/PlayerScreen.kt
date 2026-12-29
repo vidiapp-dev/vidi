@@ -108,6 +108,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
+import com.example.ytclient.core.identity.MediaForbidden
 import com.example.ytclient.core.coroutines.runCatchingCancellable
 import com.example.ytclient.core.models.UiState
 import com.example.ytclient.core.settings.PlaybackMode
@@ -131,9 +132,7 @@ import kotlinx.coroutines.withContext
 
 // internal (was private): PlayerViewModel builds the next video's DASH source ahead of time and
 // must fall back to exactly the user agent this screen would have used — see buildDashSource.
-internal const val PLAYER_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+internal const val PLAYER_UA = com.example.ytclient.core.network.BrowserIdentity.USER_AGENT
 
 /**
  * The PlayerBox mediaKey for a DASH video, from its manifest.
@@ -148,6 +147,9 @@ internal const val PLAYER_UA =
  * exact failure the hand-off exists to prevent. One function means they cannot disagree.
  */
 internal fun dashMediaKey(manifest: String): String = "dash:${manifest.hashCode()}"
+
+/** Tag of the black brightness-dim View added to PlayerView's overlay frame (see PlayerBrightness). */
+private const val BRIGHTNESS_DIM_TAG = "vidi_brightness_dim"
 
 /** A forward seek landing more than this far past the last actually-played
  *  position is treated as a "jump into unbuffered territory" — if it fails to
@@ -241,6 +243,7 @@ fun PlayerScreen(
     val commentsState by viewModel.comments.collectAsState()
     // Non-null while the status=3 "switch to DASH?" prompt should be showing (see the dialog below).
     val dashPromptVideoId by viewModel.dashPrompt.collectAsState()
+    val blockAdvice by viewModel.blockAdvice.collectAsState()
     // The viewer's transport choice. Only used to tell a DELIBERATE DASH open apart from a SABR
     // failure that fell through into the same rendering branch — see VideoPlayer's dashByChoice.
     val playbackMode by viewModel.playbackMode.collectAsState()
@@ -477,8 +480,20 @@ fun PlayerScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.dismissDashPrompt() }) { Text("Cancel") }
+                Row {
+                    TextButton(onClick = { viewModel.resetIdentity() }) { Text("Reset identity") }
+                    TextButton(onClick = { viewModel.dismissDashPrompt() }) { Text("Cancel") }
+                }
             },
+        )
+    }
+
+    // Same placement rules as the prompt above, and never on top of it.
+    blockAdvice?.takeIf { dashPromptVideoId == null && !inPip }?.let { advice ->
+        BlockAdviceDialog(
+            advice = advice,
+            onReset = { viewModel.resetIdentity() },
+            onDismiss = { viewModel.dismissBlockAdvice() },
         )
     }
 
@@ -1267,37 +1282,11 @@ private fun PlayerBox(
 
     // In-player settings (gear) menu open state.
     var showSettings by remember(mediaKey) { mutableStateOf(false) }
-    // Fullscreen brightness/volume gestures: current screen brightness (0..1, window override),
-    // a running media-volume value, and the transient on-screen indicator text.
-    //
-    // Read SCREEN_BRIGHTNESS_FLOAT (API 30+), not the legacy SCREEN_BRIGHTNESS int (0-255), as the
-    // starting point. Both nominally describe "brightness," but on modern devices they are DIFFERENT
-    // scales: SCREEN_BRIGHTNESS_FLOAT is the curve-corrected [0f, 1f] value the system's own
-    // quick-settings slider actually drags across (and the same scale WindowManager.LayoutParams.
-    // screenBrightness expects, post the Android 11 brightness-float refactor), while the legacy int is
-    // a lossy compatibility shim on those devices. Driving the window override from the legacy scale is
-    // exactly why a swipe-set brightness could never visually reach the slider's true max (1.0f on the
-    // legacy-derived scale wasn't actually the slider's 1.0f), and why the bottom of the range felt
-    // squashed into a couple of tiny swipe-steps (a few of the WRONG scale's percent span much less of
-    // the real one at the dark end, where the correction curve is steepest). Falling back to the legacy
-    // int only on pre-API-30 devices, where SCREEN_BRIGHTNESS_FLOAT doesn't exist yet.
-    var brightness by remember {
-        mutableStateOf(
-            runCatching {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    android.provider.Settings.System.getFloat(
-                        context.contentResolver,
-                        "screen_brightness_float",
-                    )
-                } else {
-                    android.provider.Settings.System.getInt(
-                        context.contentResolver,
-                        android.provider.Settings.System.SCREEN_BRIGHTNESS,
-                    ) / 255f
-                }
-            }.getOrDefault(0.5f).coerceIn(0f, 1f),
-        )
-    }
+    // Fullscreen brightness/volume gestures: the brightness slider position (see PlayerBrightness —
+    // perceptual curve + dim-overlay zone, process-wide so it no longer resets on every video; null
+    // until the user first swipes it this session), a running media-volume value, and the transient
+    // on-screen indicator text.
+    var brightnessLevel by remember { mutableStateOf(PlayerBrightness.level) }
     var volumeLevel by remember { mutableStateOf(0f) }
     var gestureIndicator by remember { mutableStateOf<String?>(null) }
 
@@ -2054,6 +2043,19 @@ private fun PlayerBox(
         // uses vertical drag for the collapse-to-mini-player gesture instead (see PlayerScreen's
         // draggable wrapper around playerSlot(false)/(true)), so this must stay off until both are true.
         val isLandscapeNow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // The swiped brightness applies exactly where the swipe works — real fullscreen landscape —
+        // and is handed back to the system everywhere else (portrait, PiP, mini-player). It is
+        // re-applied on entering fullscreen, including on the next video.
+        val activeBrightness = if (fullscreen && !inPip && isLandscapeNow) brightnessLevel else null
+        LaunchedEffect(activeBrightness) {
+            (context as? Activity)?.window?.let { w ->
+                val lp = w.attributes
+                lp.screenBrightness = activeBrightness?.let(PlayerBrightness::backlightFor)
+                    ?: android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                w.attributes = lp
+            }
+        }
+        val dimAlpha = activeBrightness?.let(PlayerBrightness::dimAlphaFor) ?: 0f
         val gestureModifier = if (fullscreen && !inPip && isLandscapeNow) {
             Modifier.pointerInput(mediaKey) {
                 var leftSide = false
@@ -2079,17 +2081,13 @@ private fun PlayerBox(
                     // dragAmount > 0 is downward; swipe UP should increase, so subtract.
                     val frac = dragAmount / size.height.toFloat()
                     if (leftSide) {
-                        // 0f is a valid, fully-dark WindowManager override (distinct from the negative
-                        // BRIGHTNESS_OVERRIDE_NONE used elsewhere to hand control back to the system) —
-                        // clamping the floor at 0.01f previously meant the gesture could never reach as
-                        // dark as the system's own quick-settings brightness slider allows.
-                        brightness = (brightness - frac).coerceIn(0f, 1f)
-                        (context as? Activity)?.window?.let { w ->
-                            val lp = w.attributes
-                            lp.screenBrightness = brightness
-                            w.attributes = lp
-                        }
-                        gestureIndicator = "Brightness ${(brightness * 100).toInt()}%"
+                        // Only the slider position changes here; the window override and the dim
+                        // overlay both follow from it (LaunchedEffect + AndroidView.update below).
+                        val current = brightnessLevel ?: PlayerBrightness.levelFromSystem(context)
+                        val next = (current - frac).coerceIn(0f, 1f)
+                        brightnessLevel = next
+                        PlayerBrightness.level = next
+                        gestureIndicator = "Brightness ${(next * 100).toInt()}%"
                     } else {
                         val am = context.getSystemService(
                             android.content.Context.AUDIO_SERVICE,
@@ -2143,6 +2141,20 @@ private fun PlayerBox(
                         // type + a cast rather than `findViewById<TimeBar>(...)` directly.
                         (findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress) as?
                             androidx.media3.ui.TimeBar)?.addListener(timeBarScrubListener)
+                        // Below-minimum brightness layer (see PlayerBrightness). PlayerView's overlay
+                        // frame sits above the video surface but BELOW the controller, so this darkens
+                        // the picture without darkening the controls you need to see to undo it.
+                        overlayFrameLayout?.addView(
+                            android.view.View(ctx).apply {
+                                tag = BRIGHTNESS_DIM_TAG
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                alpha = 0f
+                            },
+                            ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
                     }
                 },
                 update = {
@@ -2161,6 +2173,8 @@ private fun PlayerBox(
                     // in the factory) also covers entering/leaving PiP on an already-built PlayerView.
                     it.useController = !inPip
                     if (inPip) it.hideController()
+                    it.overlayFrameLayout?.findViewWithTag<android.view.View>(BRIGHTNESS_DIM_TAG)
+                        ?.alpha = dimAlpha
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -2459,6 +2473,7 @@ private fun failFast403(): DefaultLoadErrorHandlingPolicy =
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
             val ex = loadErrorInfo.exception
             if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode == 403) {
+                MediaForbidden.record()
                 return C.TIME_UNSET
             }
             return super.getRetryDelayMsFor(loadErrorInfo)
@@ -2477,6 +2492,7 @@ private fun retryThrottle403(maxRetries: Int): DefaultLoadErrorHandlingPolicy =
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
             val ex = loadErrorInfo.exception
             if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode == 403) {
+                MediaForbidden.record()
                 return if (loadErrorInfo.errorCount <= maxRetries) {
                     minOf(loadErrorInfo.errorCount * 500L, 5000L)
                 } else {

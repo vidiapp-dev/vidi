@@ -29,6 +29,10 @@ data class SabrInfoDto(
     val durationSec: Double? = null,
     val title: String = "",
     val isLive: Boolean = false,
+    /** The /player pot the SABR call was made with — set only under
+     *  [PoTokenBinding.SABR_SINGLE_CONTENT_POT], where it is videoId-bound and reused as the GVS pot.
+     *  URL-safe base64, as minted. */
+    val playerPoToken: String? = null,
 )
 
 /**

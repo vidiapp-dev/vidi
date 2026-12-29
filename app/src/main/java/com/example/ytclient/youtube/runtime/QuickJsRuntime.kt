@@ -90,6 +90,9 @@ class QuickJsRuntime(
     @Volatile private var quickJs: QuickJs? = null
     @Volatile private var initialized = false
 
+    /** Whether the bundle has been loaded yet, i.e. whether this context can hold any state. */
+    val isInitialized: Boolean get() = initialized
+
     /** Load and evaluate the bundled runtime. Idempotent, and safe to call concurrently. */
     suspend fun initialize() = initLock.withLock {
         withContext(jsDispatcher) {
@@ -228,7 +231,7 @@ class QuickJsRuntime(
         // reason the swap can't drift out of sync between /player and GVS. Same ordering guarantee
         // as configureRegion below: initialize() has not returned, so no bridge call has run yet.
         qjs.evaluate<Any?>(
-            "globalThis.__yt.configurePoTokenBinding(${PoTokenBinding.SWAP});",
+            "globalThis.__yt.configurePoTokenBinding(${PoTokenBinding.SWAP}, ${PoTokenBinding.SABR_SINGLE_CONTENT_POT});",
         )
         // Same ordering guarantee: pushed before any session can exist. Unlike the binding flag this
         // one only takes effect lazily, when the authed session is built and asks the WebView for the
@@ -420,9 +423,6 @@ class QuickJsRuntime(
          *
          * Keep this in sync with [WebPoTokenProvider]'s USER_AGENT.
          */
-        private const val DEFAULT_BROWSER_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-                "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/131.0.0.0 Safari/537.36"
+        private const val DEFAULT_BROWSER_UA = com.example.ytclient.core.network.BrowserIdentity.USER_AGENT
     }
 }
